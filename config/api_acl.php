@@ -157,8 +157,8 @@ return [
         ],
         $crud(['api/time-cards', 'api/time-cards/*', 'api/attendance', 'api/attendance/*'], 'TimeCard'),
         [
-            ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/hikvision/devices', 'api/hikvision/devices/*', 'api/hikvision/setup-guide'], 'module' => 'TimeCard', 'action' => 'view'],
-            ['methods' => ['POST', 'PUT', 'PATCH', 'DELETE'], 'patterns' => ['api/hikvision/devices', 'api/hikvision/devices/*', 'api/attendance/import-hikvision-excel'], 'module' => 'TimeCard', 'action' => 'edit'],
+            ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/hikvision/devices', 'api/hikvision/devices/*', 'api/hikvision/setup-guide', 'api/hikvision/unrostered'], 'module' => 'TimeCard', 'action' => 'view'],
+            ['methods' => ['POST', 'PUT', 'PATCH', 'DELETE'], 'patterns' => ['api/hikvision/devices', 'api/hikvision/devices/*', 'api/attendance/import-hikvision-excel', 'api/hikvision/unrostered/reprocess'], 'module' => 'TimeCard', 'action' => 'edit'],
 
             ['methods' => ['GET', 'HEAD'], 'patterns' => ['api/hr/advance-requests', 'api/hr/advance-requests/*'], 'module' => 'advanceApprovals', 'action' => 'view'],
             ['methods' => ['POST', 'PUT', 'PATCH'], 'patterns' => ['api/hr/advance-requests', 'api/hr/advance-requests/*'], 'module' => 'advanceApprovals', 'action' => 'approve'],

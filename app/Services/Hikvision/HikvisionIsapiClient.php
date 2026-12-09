@@ -66,10 +66,13 @@ class HikvisionIsapiClient
         int $maxResults = 30,
         ?int $major = null,
         ?int $minor = null,
+        ?string $searchId = null,
     ): array {
         $payload = [
             'AcsEventCond' => [
-                'searchID' => 'hr-sync-' . $device->id . '-' . $major . '-' . $minor . '-' . time() . '-' . $position,
+                // Same id for every page of this search. A new id each page makes some
+                // firmware ignore searchResultPosition and repeat the first page.
+                'searchID' => $searchId ?: ('hr-sync-' . $device->id . '-' . $major . '-' . $minor),
                 'searchResultPosition' => $position,
                 'maxResults' => $maxResults,
                 'major' => $major ?? (int) config('hikvision.access_major_code', 5),
@@ -126,24 +129,38 @@ class HikvisionIsapiClient
         $events = [];
         $seen = [];
         $errors = [];
+        $incomplete = false;
+        $sawSuccessfulPage = false;
+        $safetyPages = 300;
 
         foreach ($queries as $q) {
+            $major = (int) $q['major'];
+            $minor = (int) $q['minor'];
             $position = 0;
-            for ($page = 0; $page < 20; $page++) {
+            $searchId = $this->acsSearchId($device, $major, $minor, $startTime, $endTime);
+            // 30 rows per page. Keep going while the device says MORE. 300 pages is only a safety cap.
+            for ($page = 0; $page < $safetyPages; $page++) {
                 $result = $this->fetchAccessEvents(
                     $device,
                     $startTime,
                     $endTime,
                     $position,
                     30,
-                    (int) $q['major'],
-                    (int) $q['minor']
+                    $major,
+                    $minor,
+                    $searchId
                 );
 
                 if (!$result['ok']) {
                     $errors[] = $result['message'] ?? 'AcsEvent query failed';
+                    // A later page failing would drop the rest of the range (events are oldest-first).
+                    if ($page > 0) {
+                        $incomplete = true;
+                    }
                     break;
                 }
+
+                $sawSuccessfulPage = true;
 
                 $rows = $result['events'] ?? [];
                 foreach ($rows as $ev) {
@@ -159,12 +176,30 @@ class HikvisionIsapiClient
                     $events[] = $ev;
                 }
 
-                $num = (int) ($result['num_of_matches'] ?? count($rows));
+                $reported = (int) ($result['num_of_matches'] ?? 0);
+                // numOfMatches 0 with a non-empty list still means those rows were returned.
+                $num = $reported > 0 ? $reported : count($rows);
                 $total = (int) ($result['total_matches'] ?? 0);
-                if (!$rows || ($result['response_status'] ?? '') === 'NO MATCH' || ($position + $num) >= $total) {
+                $status = strtoupper((string) ($result['response_status'] ?? ''));
+                if (!$rows || $status === 'NO MATCH') {
                     break;
                 }
-                $position += max($num, 1);
+                // Some firmwares report totalMatches = 0 and only say "MORE" — never stop early on that.
+                $hasMore = $status === 'MORE' || ($total > 0 && ($position + $num) < $total);
+                if (!$hasMore) {
+                    break;
+                }
+                if ($num < 1) {
+                    $errors[] = 'AcsEvent returned MORE but no rows to advance';
+                    $incomplete = true;
+                    break;
+                }
+                $position += $num;
+                // Leaving the safety cap while the device still has rows must not look like a finished sync.
+                if ($page + 1 >= $safetyPages) {
+                    $errors[] = 'AcsEvent page limit reached before the device finished the range';
+                    $incomplete = true;
+                }
             }
         }
 
@@ -174,14 +209,25 @@ class HikvisionIsapiClient
             return $ta <=> $tb;
         });
 
+        $uniqueErrors = array_values(array_unique($errors));
+        // Mid-range HTTP failures, or a pull where every page failed, must not look like a complete sync.
+        $failed = $incomplete || ($uniqueErrors !== [] && !$sawSuccessfulPage);
+
         return [
-            'ok' => true,
+            'ok' => !$failed,
             'mode' => 'lan',
             'lan_mode' => true,
             'events' => $events,
             'raw_events' => count($events),
-            'errors' => array_values(array_unique($errors)),
+            'errors' => $uniqueErrors,
+            'message' => $failed ? implode('; ', array_slice($uniqueErrors, 0, 3)) : null,
         ];
+    }
+
+    /** Stable for every page of one search, unique per search attempt. */
+    private function acsSearchId(HikvisionDevice $device, int $major, int $minor, string $startTime, string $endTime): string
+    {
+        return substr(sha1($device->id.'|'.$major.'|'.$minor.'|'.$startTime.'|'.$endTime.'|'.uniqid('', true)), 0, 32);
     }
 
     public function configureWebhook(HikvisionDevice $device): array

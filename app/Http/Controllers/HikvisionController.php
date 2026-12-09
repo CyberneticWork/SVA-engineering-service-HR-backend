@@ -433,6 +433,46 @@ class HikvisionController extends Controller
         ]);
     }
 
+    /** Punches kept because that employee had no roster on that date. */
+    public function unrosteredPunches(Request $request)
+    {
+        $validated = $request->validate([
+            'device_id' => 'nullable|integer',
+            'employee_no' => 'nullable|string|max:64',
+            'employee_id' => 'nullable|integer',
+            'from_date' => 'nullable|date',
+            'to_date' => 'nullable|date',
+        ]);
+
+        return response()->json($this->attendanceService->listUnrostered($validated));
+    }
+
+    /** Import kept punches once a roster covers their dates. */
+    public function reprocessUnrostered(Request $request)
+    {
+        $validated = $request->validate([
+            'device_id' => 'nullable|integer',
+            'employee_no' => 'nullable|string|max:64',
+            'employee_id' => 'nullable|integer',
+            'from_date' => 'nullable|date',
+            'to_date' => 'nullable|date',
+            'ids' => 'nullable|array',
+            'ids.*' => 'integer',
+        ]);
+
+        $result = $this->attendanceService->reprocessUnrostered($validated);
+        $message = $result['imported'] > 0
+            ? "Imported {$result['imported']} punch(es) now that a roster is assigned."
+            : ($result['matched'] === 0
+                ? 'No punches are waiting for a roster.'
+                : 'Those punches still have no roster, so they stay in the review list.');
+
+        return response()->json([
+            'message' => $message,
+            'data' => $result,
+        ]);
+    }
+
     public function eventLogs(int $id, Request $request)
     {
         $device = HikvisionDevice::findOrFail($id);

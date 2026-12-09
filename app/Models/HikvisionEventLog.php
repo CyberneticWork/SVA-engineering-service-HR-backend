@@ -7,6 +7,8 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 
 class HikvisionEventLog extends Model
 {
+    public const STATUS_UNROSTERED = 'unrostered';
+
     protected $fillable = [
         'device_id',
         'serial_no',
