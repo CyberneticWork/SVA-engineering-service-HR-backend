@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Services\CyberneticAdminAuth;
 use App\Services\FirebaseStorageService;
+use App\Support\SafeUpload;
 use Illuminate\Http\Request;
 
 class MediaUploadController extends Controller
@@ -26,14 +27,20 @@ class MediaUploadController extends Controller
             return response()->json(['message' => 'Unauthorized'], 401);
         }
 
+        $request->validate([
+            'file' => 'required|file|max:20480|mimes:'.SafeUpload::RULE,
+            'folder' => 'nullable|string|max:120',
+        ]);
+
+        $upload = $request->file('file');
+        $bytes = (string) file_get_contents($upload->getRealPath());
+        if (!SafeUpload::accepts($upload->getMimeType(), $bytes)) {
+            return response()->json(['message' => 'This file type is not allowed.'], 422);
+        }
+
         if (!$this->firebase->isConfigured()) {
             return response()->json(['message' => 'Firebase is not configured on the server.'], 503);
         }
-
-        $request->validate([
-            'file' => 'required|file|max:20480',
-            'folder' => 'nullable|string|max:120',
-        ]);
 
         $folder = $request->input('folder') ?: 'hr';
         $folder = preg_replace('/[^a-zA-Z0-9_\/\-]/', '', $folder) ?: 'hr';
