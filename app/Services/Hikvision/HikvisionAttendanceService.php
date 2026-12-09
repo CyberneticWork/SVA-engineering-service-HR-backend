@@ -84,13 +84,17 @@ class HikvisionAttendanceService
         }
 
         $rawCount = (int) ($pull['raw_events'] ?? count($pull['events']));
-        $msg = $rawCount === 0
-            ? 'Device connected, but no events in range. Put thumb again, wait 2–3 seconds, then Sync now.'
-            : ($imported > 0
-                ? "Synced {$imported} new punch(es) ({$skipped} already imported)."
-                : "Found {$rawCount} event(s) on device — all already in Time Card. Put a new thumb, then Sync again.");
-        if ($unrostered > 0) {
-            $msg .= " {$unrostered} punch(es) kept for HR review (no roster on that date).";
+        if ($rawCount === 0) {
+            $msg = 'Device connected, but no events in range. Put thumb again, wait 2–3 seconds, then Sync now.';
+        } elseif ($imported > 0) {
+            $msg = "Synced {$imported} new punch(es) ({$skipped} already imported).";
+            if ($unrostered > 0) {
+                $msg .= " {$unrostered} punch(es) kept for HR review (no roster on that date).";
+            }
+        } elseif ($unrostered > 0) {
+            $msg = "Found {$rawCount} event(s). {$unrostered} punch(es) kept for HR review (no roster on that date).";
+        } else {
+            $msg = "Found {$rawCount} event(s) on device — all already in Time Card. Put a new thumb, then Sync again.";
         }
 
         $device->update([
@@ -210,6 +214,8 @@ class HikvisionAttendanceService
             ->exists();
 
         if ($recent) {
+            $this->closeUnrosteredAsSkipped($device, $parsed, $eventAt, 'Duplicate within 5 seconds');
+
             return ['status' => 'duplicate', 'message' => 'Duplicate within 5 seconds'];
         }
 
@@ -305,10 +311,28 @@ class HikvisionAttendanceService
         ], $fields);
 
         if (!empty($parsed['serial_no'])) {
-            HikvisionEventLog::updateOrCreate(
-                ['device_id' => $device->id, 'serial_no' => $parsed['serial_no']],
-                $attrs
-            );
+            $existing = HikvisionEventLog::where('device_id', $device->id)
+                ->where('serial_no', $parsed['serial_no'])
+                ->first();
+            if ($existing) {
+                $sameTime = $existing->event_time && $existing->event_time->equalTo($eventAt);
+                $retryable = in_array($existing->status, ['error', HikvisionEventLog::STATUS_UNROSTERED], true);
+                // Serial numbers recycle. Do not replace an already kept punch for a different time.
+                if (!$sameTime && !$retryable) {
+                    return;
+                }
+                if (($fields['status'] ?? '') !== 'imported') {
+                    $attrs['time_card_id'] = null;
+                }
+                $existing->fill($attrs)->save();
+
+                return;
+            }
+
+            HikvisionEventLog::create(array_merge($attrs, [
+                'device_id' => $device->id,
+                'serial_no' => $parsed['serial_no'],
+            ]));
 
             return;
         }
@@ -317,6 +341,27 @@ class HikvisionAttendanceService
             'device_id' => $device->id,
             'serial_no' => null,
         ]));
+    }
+
+    private function closeUnrosteredAsSkipped(HikvisionDevice $device, array $parsed, Carbon $eventAt, string $message): void
+    {
+        $query = HikvisionEventLog::query()
+            ->where('device_id', $device->id)
+            ->where('status', HikvisionEventLog::STATUS_UNROSTERED);
+        if (!empty($parsed['serial_no'])) {
+            $query->where('serial_no', $parsed['serial_no']);
+        } else {
+            $query->where('employee_no', $parsed['employee_no'])
+                ->whereBetween('event_time', [
+                    $eventAt->copy()->subSeconds(5),
+                    $eventAt->copy()->addSeconds(5),
+                ]);
+        }
+        $query->update([
+            'status' => 'skipped',
+            'message' => $message,
+            'time_card_id' => null,
+        ]);
     }
 
     private function isUnrosteredRejection(int $statusCode, array $payload): bool
